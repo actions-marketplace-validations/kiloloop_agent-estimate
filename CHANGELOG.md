@@ -7,6 +7,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-23
+
+### Changed
+
+- Fetch `--issues` through GitHub's REST API instead of GraphQL, which Claude Code cloud sessions block ([setup](https://github.com/kiloloop/agent-estimate#manual)).
+- Use Opus 5.6 for the `claude` alias and Claude frontier estimates ([reliability policy defaults](https://github.com/kiloloop/agent-estimate#reliability-policy-defaults)).
+- Point the `fable`, `sonnet` and `haiku` aliases at Fable 5.2, Sonnet 5.6 and Haiku 5.5 ([reliability policy defaults](https://github.com/kiloloop/agent-estimate#reliability-policy-defaults)).
+- Use GPT-6.3 Astra for the Codex aliases and Codex frontier estimates ([reliability policy defaults](https://github.com/kiloloop/agent-estimate#reliability-policy-defaults)).
+
+### Added
+
+- Add 90-minute local reliability policies for Opus 5.6, Fable 5.2 and GPT-6.3 Astra ([reliability policy defaults](https://github.com/kiloloop/agent-estimate#reliability-policy-defaults)).
+- Add a 30-minute local reliability policy for Sonnet 5.6 ([reliability policy defaults](https://github.com/kiloloop/agent-estimate#reliability-policy-defaults)).
+- Add a 15-minute local reliability policy for Haiku 5.5 ([reliability policy defaults](https://github.com/kiloloop/agent-estimate#reliability-policy-defaults)).
+
+## [0.10.1] - 2026-12-23
+
+### Changed
+
+- **Breaking:** Fetch `--issues` only through the `gh` CLI; a GitHub token without `gh` no longer works ([setup](https://github.com/kiloloop/agent-estimate#manual)).
+- Require the `gh` CLI on self-hosted Action runners ([GitHub Action](https://github.com/kiloloop/agent-estimate#github-action)).
+- Estimate pull request numbers passed to `--issues`, which token users saw skipped ([setup](https://github.com/kiloloop/agent-estimate#manual)).
+- Let Claude use the estimate skill without a typed `/estimate` ([Claude Code plugin](https://github.com/kiloloop/agent-estimate#claude-code-plugin)).
+- Move the skill files to `skills/estimate/SKILL.md` and `integrations/codex/SKILL.md` ([skill layout](https://github.com/kiloloop/agent-estimate#skill-layout)).
+- Point the `production` alias at GPT-6.2 Sol ([reliability policy defaults](https://github.com/kiloloop/agent-estimate#reliability-policy-defaults)).
+- Use GPT-6.2 Astra for the Codex aliases and Codex frontier estimates ([reliability policy defaults](https://github.com/kiloloop/agent-estimate#reliability-policy-defaults)).
+
+### Added
+
+- Add a 90-minute local reliability policy for GPT-6.2 Astra ([reliability policy defaults](https://github.com/kiloloop/agent-estimate#reliability-policy-defaults)).
+- Add a 60-minute local reliability policy for GPT-6.2 Sol ([reliability policy defaults](https://github.com/kiloloop/agent-estimate#reliability-policy-defaults)).
+- Add a 30-minute local reliability policy for GPT-6.1 Terra ([reliability policy defaults](https://github.com/kiloloop/agent-estimate#reliability-policy-defaults)).
+
+## [0.10.0] - 2026-10-25
+
+### Changed
+
+- Point the `production` alias at GPT-6.1 Sol ([reliability policy defaults](https://github.com/kiloloop/agent-estimate#reliability-policy-defaults)).
+
+### Added
+
+- Add a local-policy reliability limit for GPT-6.1 Sol ([reliability policy defaults](https://github.com/kiloloop/agent-estimate#reliability-policy-defaults)).
+
+### Removed
+
+- Remove Gemini from the default fleet, so the bundled defaults model Claude and Codex ([agent fleet](https://github.com/kiloloop/agent-estimate#agent-fleet)).
+- Remove the Gemini aliases and reliability rows; an agent named Gemini gets the fallback limit ([reliability policy defaults](https://github.com/kiloloop/agent-estimate#reliability-policy-defaults)).
+
+## [0.9.0] - 2026-10-09
+
+### Changed
+
+- Point the `claude`, `codex`, `production`, and `sonnet` aliases at Claude 5 and GPT-6 models ([reliability policy defaults](https://github.com/kiloloop/agent-estimate#reliability-policy-defaults)).
+- Require PyYAML 6.0.1, since 6.0 fails to build from source ([minimum dependencies](https://github.com/kiloloop/agent-estimate/blob/main/pyproject.toml)).
+
+### Added
+
+- Add local-policy reliability limits for Claude 5 and GPT-6 models ([reliability policy defaults](https://github.com/kiloloop/agent-estimate#reliability-policy-defaults)).
+- Forecast subscription meter points from a caller-supplied meter table, as an experimental opt-in ([subscription points](https://github.com/kiloloop/agent-estimate/blob/main/docs/subscription-points.md)).
+- Correct token forecasts per segment from caller-supplied observed tokens ([measured correction](https://github.com/kiloloop/agent-estimate/blob/main/docs/token-forecast-priors.md#measured-correction)).
+- Report expected cache-read tokens as a third token slot ([cache-read share](https://github.com/kiloloop/agent-estimate/blob/main/docs/token-forecast-priors.md#cache-read-share-a-third-slot)).
+- Inspect audit-corpus coverage and score verified native duration forecasts without changing calibration ([backtest](https://github.com/kiloloop/agent-estimate/blob/main/docs/backtest.md)).
+- Identify matching forecast inputs with a fingerprint that new nullable fields leave unchanged ([forecast keys](https://github.com/kiloloop/agent-estimate/blob/main/docs/binding-receipts.md#forecast-key)).
+- Bind forecasts to dispatches with immutable, verified receipts ([binding receipts](https://github.com/kiloloop/agent-estimate/blob/main/docs/binding-receipts.md)).
+
 ## [0.8.0] - 2026-09-06
 
 ### Changed
@@ -180,6 +245,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Modifier flags: `--warm-context`, `--spec-clarity`, `--issues`
 - PyPI package: `pip install agent-estimate`
 
+[0.10.2]: https://github.com/kiloloop/agent-estimate/releases/tag/v0.10.2
+[0.10.1]: https://github.com/kiloloop/agent-estimate/releases/tag/v0.10.1
+[0.10.0]: https://github.com/kiloloop/agent-estimate/releases/tag/v0.10.0
+[0.9.0]: https://github.com/kiloloop/agent-estimate/releases/tag/v0.9.0
 [0.8.0]: https://github.com/kiloloop/agent-estimate/releases/tag/v0.8.0
 [0.7.5]: https://github.com/kiloloop/agent-estimate/releases/tag/v0.7.5
 [0.7.4]: https://github.com/kiloloop/agent-estimate/releases/tag/v0.7.4

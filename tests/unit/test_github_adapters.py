@@ -3,134 +3,203 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
-from collections import defaultdict
-from collections.abc import Mapping
+import sys
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from agent_estimate.adapters import github_rest
 from agent_estimate.adapters.github_adapter import GitHubAdapterError
-from agent_estimate.adapters.github_ghcli import GitHubGhCliAdapter
-from agent_estimate.adapters.github_rest import GitHubRestAdapter
+from agent_estimate.adapters.github_ghcli import GitHubGhCliAdapter, _run_gh
 from agent_estimate.audit import reset_audit_logger
 
 
-def test_rest_adapter_fetches_issues_by_number_and_builds_task_descriptions() -> None:
-    responses = {
-        "https://api.github.com/repos/acme/repo/issues/1": (
-            200,
-            {},
-            json.dumps({"number": 1, "title": "Fix parser", "body": "Handle YAML edge cases"}),
-        ),
-        "https://api.github.com/repos/acme/repo/issues/2": (
-            200,
-            {},
-            json.dumps({"number": 2, "title": "Write tests", "body": ""}),
-        ),
-    }
+@pytest.fixture
+def audit_events(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Turn the audit log on, and return a reader for its api_call events."""
+    audit_log = tmp_path / "audit.jsonl"
+    monkeypatch.setenv("AGENT_ESTIMATE_AUDIT_ENABLED", "1")
+    monkeypatch.setenv("AGENT_ESTIMATE_AUDIT_DESTINATION", str(audit_log))
+    monkeypatch.setenv("AGENT_ESTIMATE_AUDIT_LEVEL", "INFO")
+    reset_audit_logger()
 
-    def request_fn(url: str, headers: Mapping[str, str]) -> tuple[int, dict[str, str], str]:
-        assert headers["Authorization"] == "Bearer test-token"
-        return responses[url]
+    def read() -> list[dict]:
+        events = map(json.loads, audit_log.read_text(encoding="utf-8").splitlines())
+        return [event for event in events if event["event_type"] == "api_call"]
 
-    adapter = GitHubRestAdapter(token_provider=lambda: "test-token", request_fn=request_fn)
-    issues = adapter.fetch_issues_by_numbers("acme/repo", [1, 2])
-
-    assert [issue.number for issue in issues] == [1, 2]
-    assert issues[0].task_description == "Fix parser\n\nHandle YAML edge cases"
-    assert issues[1].task_description == "Write tests"
+    yield read
+    reset_audit_logger()
 
 
-def test_rest_adapter_handles_pagination_for_label_queries() -> None:
-    first_page = [{"number": i, "title": f"Issue {i}", "body": "Body"} for i in range(1, 101)]
-    second_page = [
-        {"number": 101, "title": "Issue 101", "body": "Body"},
-        {"number": 102, "title": "Issue 102", "body": "Body"},
-    ]
+class _FakeIssueList:
+    """Answer ``gh api repos/acme/repo/issues?...`` from a list of REST items."""
 
-    responses = {
-        "https://api.github.com/repos/acme/repo/issues?state=open&labels=bug&per_page=100&page=1": (
-            200,
-            {},
-            json.dumps(first_page),
-        ),
-        "https://api.github.com/repos/acme/repo/issues?state=open&labels=bug&per_page=100&page=2": (
-            200,
-            {},
-            json.dumps(second_page),
-        ),
-    }
+    def __init__(self, items: list[dict[str, object]]) -> None:
+        self.items = items
+        self.queries: list[dict[str, list[str]]] = []
 
-    def request_fn(url: str, _: Mapping[str, str]) -> tuple[int, dict[str, str], str]:
-        return responses[url]
-
-    adapter = GitHubRestAdapter(token_provider=lambda: "test-token", request_fn=request_fn)
-    issues = adapter.fetch_issues_by_label("acme/repo", "bug")
-
-    assert len(issues) == 102
-    assert issues[0].number == 1
-    assert issues[-1].number == 102
+    def __call__(self, args: list[str]) -> str:
+        assert args[:2] == ["gh", "api"]
+        url = urlsplit(args[-1])
+        assert url.path == "repos/acme/repo/issues"
+        query = parse_qs(url.query)
+        self.queries.append(query)
+        size, page = int(query["per_page"][0]), int(query["page"][0])
+        return json.dumps(self.items[(page - 1) * size : page * size])
 
 
-def test_rest_adapter_retries_when_rate_limited() -> None:
-    calls = defaultdict(int)
-    sleep_calls: list[float] = []
-
-    def request_fn(url: str, _: Mapping[str, str]) -> tuple[int, dict[str, str], str]:
-        calls[url] += 1
-        if calls[url] == 1:
-            return (
-                403,
-                {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "102"},
-                '{"message":"rate limited"}',
-            )
-        return 200, {}, json.dumps({"number": 7, "title": "Retry me", "body": "Worked"})
-
-    adapter = GitHubRestAdapter(
-        token_provider=lambda: "test-token",
-        request_fn=request_fn,
-        sleep_fn=lambda seconds: sleep_calls.append(seconds),
-        now_fn=lambda: 100.0,
-    )
-
-    issues = adapter.fetch_issues_by_numbers("acme/repo", [7])
-
-    assert issues[0].number == 7
-    assert sleep_calls == [2.0]
+def _issue(number: int) -> dict[str, object]:
+    return {"number": number, "title": f"Issue {number}", "body": None}
 
 
-def test_rest_adapter_caps_rate_limit_reset_delay() -> None:
-    delay = github_rest._compute_retry_delay(
-        headers={"x-ratelimit-reset": "10000"},
-        attempt=0,
-        initial_backoff_seconds=1.0,
-        now_seconds=100.0,
-    )
-
-    assert delay == github_rest.MAX_RETRY_DELAY_SECONDS
+def _pull(number: int) -> dict[str, object]:
+    return {**_issue(number), "pull_request": {"url": "https://example.test"}}
 
 
-def test_gh_cli_adapter_fetches_issues_by_number_and_label() -> None:
+def test_gh_cli_adapter_fetches_issues_and_pull_requests_by_number() -> None:
+    calls: list[list[str]] = []
+
     def runner(args: list[str]) -> str:
-        if args[:3] == ["gh", "issue", "view"]:
+        calls.append(args)
+        if args[-1].endswith("/9"):
             return json.dumps({"number": 9, "title": "CLI title", "body": "CLI body"})
-        if args[:3] == ["gh", "issue", "list"]:
-            return json.dumps(
-                [
-                    {"number": 10, "title": "Label title", "body": "Body"},
-                    {"number": 11, "title": "Second title", "body": ""},
-                ],
-            )
-        raise AssertionError(f"unexpected args: {args}")
+        return json.dumps(_pull(10))
 
     adapter = GitHubGhCliAdapter(runner=runner)
-    by_number = adapter.fetch_task_descriptions_by_numbers("acme/repo", [9])
-    by_label = adapter.fetch_task_descriptions_by_label("acme/repo", "estimate")
 
-    assert by_number == ["CLI title\n\nCLI body"]
-    assert by_label == ["Label title\n\nBody", "Second title"]
+    assert adapter.fetch_task_descriptions_by_numbers("acme/repo", [9, 10]) == [
+        "CLI title\n\nCLI body",
+        "Issue 10",
+    ]
+    assert calls == [
+        ["gh", "api", "repos/acme/repo/issues/9"],
+        ["gh", "api", "repos/acme/repo/issues/10"],
+    ]
+
+
+def test_gh_cli_adapter_lists_label_issues_without_pull_requests() -> None:
+    fake = _FakeIssueList([_issue(10), _pull(11), _issue(12)])
+    adapter = GitHubGhCliAdapter(runner=fake)
+
+    result = adapter.fetch_task_descriptions_by_label(
+        "acme/repo", "C++ & help wanted?", state="closed"
+    )
+
+    assert result == ["Issue 10", "Issue 12"]
+    assert fake.queries == [
+        {
+            "labels": ["C++ & help wanted?"],
+            "state": ["closed"],
+            "per_page": ["100"],
+            "page": ["1"],
+        }
+    ]
+
+
+def test_gh_cli_adapter_pages_past_pull_requests(recwarn: pytest.WarningsRecorder) -> None:
+    fake = _FakeIssueList([*map(_pull, range(1, 201)), _issue(201)])
+
+    issues = GitHubGhCliAdapter(runner=fake).fetch_issues_by_label("acme/repo", "estimate")
+
+    assert [issue.number for issue in issues] == [201]
+    assert [query["page"] for query in fake.queries] == [["1"], ["2"], ["3"]]
+    assert not recwarn.list
+
+
+@pytest.mark.parametrize(
+    ("items", "returned", "pages", "message"),
+    [
+        ([_issue(n) for n in range(1500)], 1000, 10, "1000-item limit"),
+        ([_pull(1), *(_issue(n) for n in range(1050))], 1000, 11, "1000-item limit"),
+        ([_pull(n) for n in range(10_000)], 0, 99, "stopped after 99 pages"),
+    ],
+    ids=["issues", "last-page-overshoots", "pull-requests"],
+)
+def test_gh_cli_adapter_warns_when_a_label_list_is_cut_short(
+    items: list[dict[str, object]],
+    returned: int,
+    pages: int,
+    message: str,
+    audit_events,
+) -> None:
+    fake = _FakeIssueList(items)
+
+    with pytest.warns(RuntimeWarning, match=message):
+        issues = GitHubGhCliAdapter(runner=fake).fetch_issues_by_label("acme/repo", "estimate")
+
+    assert len(issues) == returned
+    assert len(fake.queries) == pages
+    *requests, warning = audit_events()
+    assert [event["details"]["page"] for event in requests] == list(range(1, pages + 1))
+    assert warning["outcome"] == "warning"
+    assert warning["details"]["endpoint"] == "gh api repos/{owner}/{repo}/issues"
+    assert warning["details"]["result_count"] == returned
+
+
+@pytest.mark.parametrize(
+    ("repo", "expected"),
+    [
+        ("acme/repo", ["repos/acme/repo/issues/9"]),
+        ("GHE.example.com/acme/repo", ["--hostname", "ghe.example.com", "repos/acme/repo/issues/9"]),
+        ("https://github.com/acme/repo", ["--hostname", "github.com", "repos/acme/repo/issues/9"]),
+        (
+            "https://www.github.com/acme/repo.git/",
+            ["--hostname", "github.com", "repos/acme/repo/issues/9"],
+        ),
+        ("www.github.com/acme/repo", ["--hostname", "github.com", "repos/acme/repo/issues/9"]),
+        (
+            "https://github.com/acme/my%2Drepo%2Egit",
+            ["--hostname", "github.com", "repos/acme/my-repo/issues/9"],
+        ),
+        (
+            "git@ghe.example.com:acme/repo.git",
+            ["--hostname", "ghe.example.com", "repos/acme/repo/issues/9"],
+        ),
+        (
+            "ssh://git@ghe.example.com:22/acme/repo",
+            ["--hostname", "ghe.example.com", "repos/acme/repo/issues/9"],
+        ),
+        # gh api would fill these placeholders from the current directory.
+        ("{owner}/{repo}", ["repos/%7Bowner%7D/%7Brepo%7D/issues/9"]),
+        ("acme/repo?x=1", ["repos/acme/repo%3Fx%3D1/issues/9"]),
+    ],
+)
+def test_gh_cli_adapter_accepts_the_repo_forms_gh_does(repo: str, expected: list[str]) -> None:
+    calls: list[list[str]] = []
+
+    def runner(args: list[str]) -> str:
+        calls.append(args)
+        return json.dumps(_issue(9))
+
+    GitHubGhCliAdapter(runner=runner).fetch_issues_by_numbers(repo, [9])
+
+    assert calls == [["gh", "api", *expected]]
+
+
+@pytest.mark.parametrize(
+    "repo",
+    [
+        "repo",
+        "acme/",
+        "/acme/repo",
+        "a/b/c/d",
+        "https://github.com/acme",
+        "https://github.com/acme/repo/issues",
+        "https:///acme/repo",
+        "https://github.com/acme/repo%2Fissues",
+        "www./acme/repo",
+        "https://[bad/acme/repo",
+        "git@github.com",
+    ],
+)
+def test_gh_cli_adapter_rejects_malformed_repo(repo: str) -> None:
+    def runner(args: list[str]) -> str:
+        raise AssertionError(f"unexpected gh call: {args}")
+
+    with pytest.raises(GitHubAdapterError, match="OWNER/REPO"):
+        GitHubGhCliAdapter(runner=runner).fetch_issues_by_numbers(repo, [9])
 
 
 def test_gh_cli_adapter_wraps_invalid_json() -> None:
@@ -151,124 +220,56 @@ def test_gh_cli_adapter_wraps_missing_binary(monkeypatch: pytest.MonkeyPatch) ->
         adapter.fetch_issues_by_numbers("acme/repo", [9])
 
 
-def test_rest_adapter_wraps_invalid_json_response() -> None:
-    adapter = GitHubRestAdapter(
-        token_provider=lambda: "test-token",
-        request_fn=lambda _url, _headers: (200, {}, "not-json"),
-    )
-
-    with pytest.raises(GitHubAdapterError, match="invalid JSON"):
-        adapter.fetch_issues_by_numbers("acme/repo", [9])
-
-
-def test_rest_adapter_emits_auth_and_api_audit_events(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    audit_log = tmp_path / "audit.jsonl"
-    monkeypatch.setenv("AGENT_ESTIMATE_AUDIT_ENABLED", "1")
-    monkeypatch.setenv("AGENT_ESTIMATE_AUDIT_DESTINATION", str(audit_log))
-    monkeypatch.setenv("AGENT_ESTIMATE_AUDIT_LEVEL", "INFO")
-    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
-    reset_audit_logger()
-
-    def request_fn(url: str, headers: Mapping[str, str]) -> tuple[int, dict[str, str], str]:
-        assert headers["Authorization"] == "Bearer test-token"
-        return (
-            200,
-            {},
-            json.dumps({"number": 5, "title": "Audit this", "body": "No secrets"}),
-        )
-
-    adapter = GitHubRestAdapter(request_fn=request_fn)
-    issues = adapter.fetch_issues_by_numbers("acme/repo", [5])
-
-    reset_audit_logger()
-    assert issues[0].number == 5
-    raw_log = audit_log.read_text(encoding="utf-8")
-    assert "test-token" not in raw_log
-    events = [json.loads(line) for line in raw_log.splitlines() if line.strip()]
-
-    auth_event = next(event for event in events if event["event_type"] == "authentication_event")
-    assert auth_event["details"]["provider"] == "env"
-
-    api_event = next(event for event in events if event["event_type"] == "api_call")
-    assert api_event["details"]["client"] == "github_rest"
-    assert api_event["details"]["status_code"] == 200
-    assert api_event["details"]["endpoint"].endswith("/repos/acme/repo/issues/5")
-
-
-def test_gh_cli_adapter_emits_api_audit_event(tmp_path: Path, monkeypatch) -> None:
-    audit_log = tmp_path / "audit.jsonl"
-    monkeypatch.setenv("AGENT_ESTIMATE_AUDIT_ENABLED", "1")
-    monkeypatch.setenv("AGENT_ESTIMATE_AUDIT_DESTINATION", str(audit_log))
-    monkeypatch.setenv("AGENT_ESTIMATE_AUDIT_LEVEL", "INFO")
-    reset_audit_logger()
-
-    def runner(args: list[str]) -> str:
-        assert args[:3] == ["gh", "issue", "view"]
-        return json.dumps({"number": 9, "title": "CLI title", "body": "CLI body"})
-
-    adapter = GitHubGhCliAdapter(runner=runner)
+def test_gh_cli_adapter_emits_api_audit_event(audit_events) -> None:
+    adapter = GitHubGhCliAdapter(runner=lambda _: json.dumps(_issue(9)))
     issues = adapter.fetch_issues_by_numbers("acme/repo", [9])
 
-    reset_audit_logger()
     assert issues[0].number == 9
-    events = [
-        json.loads(line)
-        for line in audit_log.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    api_event = next(event for event in events if event["event_type"] == "api_call")
+    (api_event,) = audit_events()
     assert api_event["details"]["client"] == "gh"
-    assert api_event["details"]["endpoint"] == "gh issue view"
+    assert api_event["details"]["action"] == "github_issue_view"
+    assert (
+        api_event["details"]["endpoint"] == "gh api repos/{owner}/{repo}/issues/{issue_number}"
+    )
     assert api_event["details"]["issue_number"] == 9
     assert "status" not in api_event["details"]
 
 
-def test_rest_adapter_auth_failure_audit_event_redacts_raw_gh_output(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    audit_log = tmp_path / "audit.jsonl"
-    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
-    monkeypatch.setenv("AGENT_ESTIMATE_AUDIT_ENABLED", "1")
-    monkeypatch.setenv("AGENT_ESTIMATE_AUDIT_DESTINATION", str(audit_log))
-    monkeypatch.setenv("AGENT_ESTIMATE_AUDIT_LEVEL", "INFO")
-    reset_audit_logger()
+def test_gh_cli_adapter_audits_a_failed_call(audit_events) -> None:
+    def runner(args: list[str]) -> str:
+        raise GitHubAdapterError("HTTP 403")
 
-    def fake_run(*args, **kwargs) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(
-            args[0],
-            1,
-            stdout="",
-            stderr="gh auth token failed for /Users/testuser/.config/gh/hosts.yml",
-        )
+    with pytest.raises(GitHubAdapterError, match="HTTP 403"):
+        GitHubGhCliAdapter(runner=runner).fetch_issues_by_label("acme/repo", "estimate")
 
-    monkeypatch.setattr(github_rest.subprocess, "run", fake_run)
-
-    with pytest.raises(GitHubAdapterError):
-        github_rest._resolve_github_token()
-
-    reset_audit_logger()
-    raw_log = audit_log.read_text(encoding="utf-8")
-    assert "/Users/testuser" not in raw_log
-    events = [json.loads(line) for line in raw_log.splitlines() if line.strip()]
-    auth_event = next(event for event in events if event["event_type"] == "authentication_event")
-    assert auth_event["outcome"] == "error"
-    assert auth_event["details"]["error_type"] == "gh_auth_failure"
-    assert "error" not in auth_event["details"]
+    (api_event,) = audit_events()
+    assert api_event["outcome"] == "error"
+    assert api_event["details"]["error_type"] == "GitHubAdapterError"
+    assert api_event["details"]["label"] == "estimate"
 
 
-def test_rest_adapter_wraps_missing_gh_token_binary(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+def test_run_gh_decodes_utf8_under_an_ascii_locale() -> None:
+    script = (
+        "import sys\n"
+        "from agent_estimate.adapters.github_ghcli import _run_gh\n"
+        "child = 'import sys; sys.stdout.buffer.write(bytes([0x43, 0x61, 0x66, 0xC3, 0xA9]))'\n"
+        "print(ascii(_run_gh([sys.executable, '-c', child])))\n"
+    )
+    env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+    result = subprocess.run(
+        [sys.executable, "-c", script], env=env, check=False, capture_output=True
+    )
+    assert result.returncode == 0, result.stderr.decode()
+    assert result.stdout.decode().strip() == r"'Caf\xe9'"
 
-    def fake_run(*args, **kwargs):
-        raise FileNotFoundError("gh")
 
-    monkeypatch.setattr(github_rest.subprocess, "run", fake_run)
+def test_run_gh_reports_malformed_output_as_an_adapter_error() -> None:
+    child = "import sys; sys.stdout.buffer.write(bytes([0xFF]))"
+    with pytest.raises(GitHubAdapterError, match="not valid UTF-8"):
+        _run_gh([sys.executable, "-c", child])
 
-    with pytest.raises(GitHubAdapterError, match="gh CLI not found"):
-        github_rest._resolve_github_token()
+
+def test_run_gh_reports_failure_detail_even_when_it_is_malformed() -> None:
+    child = "import sys; sys.stderr.buffer.write(b'HTTP 401 ' + bytes([0xFF])); sys.exit(1)"
+    with pytest.raises(GitHubAdapterError, match="HTTP 401"):
+        _run_gh([sys.executable, "-c", child])

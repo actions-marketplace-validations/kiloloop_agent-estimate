@@ -22,6 +22,7 @@ from agent_estimate.core.modifiers import (
     compute_review_overhead,
 )
 from agent_estimate.core.pert import (
+    _MODEL_KEY_ALIASES,
     check_metr_threshold,
     compute_pert,
     estimate_task,
@@ -243,67 +244,96 @@ class TestMetrThresholds:
     @pytest.mark.parametrize(
         ("model_key", "expected_model_key", "expected_threshold"),
         [
-            ("claude", "opus_4_7", 90.0),
+            ("claude", "opus_5_6", 90.0),
+            ("claude_opus", "opus_5_6", 90.0),
+            ("fable", "fable_5_2", 90.0),
+            ("claude_fable", "fable_5_2", 90.0),
+            ("sonnet", "sonnet_5_6", 30.0),
+            ("haiku", "haiku_5_5", 15.0),
             ("opus_4_6", "opus_4_6", 90.0),
-            ("codex", "gpt_5_5", 90.0),
-            ("gemini", "gemini_3_1_pro", 45.0),
+            ("codex", "gpt_6_3_astra", 90.0),
+            ("codex_latest", "gpt_6_3_astra", 90.0),
+            ("production", "gpt_6_2_sol", 60.0),
             ("gpt-5.3", "gpt_5_3", 60.0),
         ],
     )
     def test_alias_model_key_resolves_to_threshold_key(
         self, model_key: str, expected_model_key: str, expected_threshold: float
     ) -> None:
-        thresholds = {
-            "opus_4_7": 90.0,
-            "opus_4_6": 90.0,
-            "gpt_5_5": 90.0,
-            "gpt_5_4": 60.0,
-            "gemini_3_1_pro": 45.0,
-            "gpt_5_3": 60.0,
-        }
-        result = check_metr_threshold(
-            model_key, expected_threshold + 1.0, thresholds=thresholds, fallback_threshold=30.0
-        )
+        result = check_metr_threshold(model_key, expected_threshold + 1.0, fallback_threshold=None)
         assert result is not None
         assert result.model_key == expected_model_key
         assert result.threshold_minutes == pytest.approx(expected_threshold)
 
+    @pytest.mark.parametrize(
+        ("model_id", "expected_model_key", "expected_threshold"),
+        [
+            ("claude-fable-5-2", "fable_5_2", 90.0),
+            ("claude-fable-5-1", "fable_5_1", 90.0),
+            ("claude-opus-5-6", "opus_5_6", 90.0),
+            ("claude-opus-5-5", "opus_5_5", 90.0),
+            ("claude-sonnet-5-6", "sonnet_5_6", 30.0),
+            ("claude-sonnet-5-5", "sonnet_5_5", 30.0),
+            ("claude-haiku-5-5", "haiku_5_5", 15.0),
+            ("claude-haiku-4-5", "haiku_4_5", 15.0),
+            ("claude-haiku-4-5-20251001", "haiku_4_5", 15.0),
+            ("gpt-6.3-astra", "gpt_6_3_astra", 90.0),
+            ("gpt-6.2-astra", "gpt_6_2_astra", 90.0),
+            ("gpt-6-astra", "gpt_6_astra", 90.0),
+            ("gpt-6.2-sol", "gpt_6_2_sol", 60.0),
+            ("gpt-6.1-sol", "gpt_6_1_sol", 60.0),
+            ("gpt-6-sol", "gpt_6_sol", 60.0),
+            ("gpt-6.1-terra", "gpt_6_1_terra", 30.0),
+            ("gpt-6-luna", "gpt_6_luna", 15.0),
+        ],
+    )
+    def test_vendor_model_id_resolves_to_shipped_row(
+        self, model_id: str, expected_model_key: str, expected_threshold: float
+    ) -> None:
+        result = check_metr_threshold(model_id, expected_threshold + 1.0, fallback_threshold=None)
+        assert result is not None
+        assert result.model_key == expected_model_key
+        assert result.threshold_minutes == pytest.approx(expected_threshold)
+        assert "local reliability policy (unmeasured)" in result.message
+
+    def test_every_alias_target_has_a_shipped_row(self) -> None:
+        thresholds = load_metr_thresholds()
+        assert sorted(set(_MODEL_KEY_ALIASES.values()) - set(thresholds)) == []
+
     def test_frontier_model_tier_resolves_by_assigned_agent(self) -> None:
-        thresholds = {
-            "opus_4_7": 90.0,
-            "opus_4_6": 90.0,
-            "gpt_5_5": 90.0,
-            "gpt_5_4": 60.0,
-            "gemini_3_1_pro": 45.0,
-        }
         claude_result = check_metr_threshold(
             "frontier",
-            70.0,
-            thresholds=thresholds,
+            95.0,
             fallback_threshold=45.0,
             agent_name="Claude",
-        )
-        gemini_result = check_metr_threshold(
-            "frontier",
-            70.0,
-            thresholds=thresholds,
-            fallback_threshold=45.0,
-            agent_name="Gemini",
         )
         codex_result = check_metr_threshold(
             "frontier",
             95.0,
-            thresholds=thresholds,
             fallback_threshold=45.0,
             agent_name="Codex",
         )
-        assert claude_result is None  # 70 < 90 opus threshold
+        assert claude_result is not None
+        assert claude_result.model_key == "opus_5_6"
+        assert claude_result.threshold_minutes == pytest.approx(90.0)
         assert codex_result is not None
-        assert codex_result.model_key == "gpt_5_5"
+        assert codex_result.model_key == "gpt_6_3_astra"
         assert codex_result.threshold_minutes == pytest.approx(90.0)
-        assert gemini_result is not None
-        assert gemini_result.model_key == "gemini_3_1_pro"
-        assert gemini_result.threshold_minutes == pytest.approx(45.0)
+
+    @pytest.mark.parametrize(
+        "model_key", ["gemini", "gemini_pro", "gemini-3.1-pro", "gemini_3_pro"]
+    )
+    def test_retired_gemini_keys_use_the_fallback_limit(self, model_key: str) -> None:
+        result = check_metr_threshold(model_key, 50.0, fallback_threshold=40.0)
+        assert result is not None
+        assert result.threshold_minutes == pytest.approx(40.0)
+
+    def test_frontier_tier_for_a_gemini_agent_uses_the_fallback_limit(self) -> None:
+        result = check_metr_threshold(
+            "frontier", 50.0, fallback_threshold=40.0, agent_name="Gemini"
+        )
+        assert result is not None
+        assert result.threshold_minutes == pytest.approx(40.0)
 
     def test_unknown_model_logs_warning_when_falling_back(self, caplog: pytest.LogCaptureFixture) -> None:
         thresholds = {"opus": 90.0}

@@ -17,7 +17,7 @@ AI agents can write the code — but *how long will the task actually take?* Man
 
 `agent-estimate` closes that gap in one command: a three-point PERT timeline built from priors drawn from 33 internal coding dispatches and 6 brainstorm dispatches, plus a human-speed comparison so you see the compression before you spend the compute. It sizes the task, picks a tier, routes it to a model, and flags when the work exceeds that model's configured reliability policy — forecasts in seconds, not meetings.
 
-Multi-model matters because the models aren't interchangeable. A measured p80 horizon is the human-expert task duration at which a model is estimated to succeed 80% of the time. The shipped limits below are instead provenance-labeled local policy (unmeasured), because current models such as Opus 4.7 and GPT-5.5 do not have matching published measurements. agent-estimate models the whole fleet, not a single agent — so the number reflects who actually runs the work.
+Multi-model matters because the models aren't interchangeable. A measured p80 horizon is the human-expert task duration at which a model is estimated to succeed 80% of the time. The shipped limits below are unmeasured local policy. Each registry row records the source and effective date of its limit. agent-estimate models the whole fleet, not a single agent — so the number reflects who actually runs the work.
 
 ## Quick Start
 
@@ -39,7 +39,7 @@ For a whole backlog:
 
 ~~~
 Estimate every open issue in this repo with agent-estimate, group them into parallel
-waves, and tell me the total wall-clock time for a 3-agent fleet versus doing them
+waves, and tell me the total wall-clock time for a 2-agent fleet versus doing them
 sequentially myself.
 ~~~
 
@@ -50,13 +50,15 @@ pip install agent-estimate
 agent-estimate estimate "your task description here"
 ```
 
-No config required — sensible defaults for a 3-agent fleet (Claude, Codex, Gemini). Point it at a file or GitHub issues when you're ready:
+No config required — sensible defaults for a 2-agent fleet (Claude, Codex). Point it at a file or GitHub issues when you're ready:
 
 ```bash
 agent-estimate estimate --file tasks.txt
 agent-estimate estimate --repo myorg/myrepo --issues 11,12,14
 agent-estimate session --agents 3 --rounds 2 --type review
 ```
+
+`--issues` reads GitHub through the [`gh` CLI](https://cli.github.com), so install it and run `gh auth login` first.
 
 ### v0.8 forecast contract
 
@@ -124,15 +126,28 @@ than a cap; inspect the rows before using it. Without that attestation,
 `calibrate` exits 2 with guidance on stderr.
 
 **Token honesty.** Typed forecasts default to `tokens.basis: unavailable`, with
-null `expected_tokens_total` and `expected_tokens_output`. Total means processed
-tokens including cache carry; output is a separate count included in total.
-A caller-supplied prior uses `basis: local-policy`, a source, date, population,
+null `expected_tokens_total`, `expected_tokens_output` and
+`expected_tokens_cache_read`. Total means processed tokens including cache carry;
+output and cache-read tokens are separate counts included in total. A
+caller-supplied prior uses `basis: local-policy`, a source, date, population,
 and a mandatory population mismatch warning. An absent count stays unavailable;
-zero is a supplied count. These are not calibrated forecasts. JSON includes
-`forecast.tokens` only when a prior is supplied; Markdown then shows both slots
-and their provenance. There are **no packaged token priors or numeric rates**.
-See the [explicitly uncalibrated rate-shape example](docs/token-forecast-priors.md#rate-shape-example-only--not-calibrated)
-for caller-owned policy inputs.
+zero is a supplied count. A caller can also pass its own observed tokens per
+closed leg with `--token-observations`; the request's task-type × execution-profile
+segment then reports `basis: measured` at five or more legs, as a shrunk
+log-median that names the segment, its `n` and the observation window. JSON
+includes `forecast.tokens` when a prior or observations are supplied; Markdown
+then shows the slots and their provenance. There are **no packaged token priors,
+numeric rates or coefficients**. See the
+[explicitly uncalibrated rate-shape example](docs/token-forecast-priors.md#rate-shape-example-only--not-calibrated)
+and the [measured correction](docs/token-forecast-priors.md#measured-correction).
+
+**Subscription points (experimental).** `--meter-table` applies a caller-supplied,
+dated meter table to the token forecast and reports `forecast.subscription` for
+the request's assigned agent: expected points, the fraction of the reset window,
+and their basis. The meter is selected by `execution_profile.model.id`. Points
+stay `unavailable`, with the reason, without a token forecast, its cache-read
+count, a model id or a meter for it. There are **no packaged meter numbers**.
+See [subscription points](docs/subscription-points.md).
 
 Upgrading configuration or JSON consumers? Read the
 [v0.8 migration notes](docs/migration-v0.8.md) for the two removed surfaces.
@@ -163,16 +178,26 @@ agent-estimate produces three-point [PERT](https://en.wikipedia.org/wiki/Program
 
 ### Reliability policy defaults
 
-| Model | Work limit | Basis |
-|-------|------------|-------|
-| Opus 4.7 | 90 min | Local policy (unmeasured) |
-| GPT-5.5 | 90 min | Local policy (unmeasured) |
-| GPT-5.4 | 60 min | Local policy (unmeasured) |
-| Gemini 3.1 Pro | 45 min | Local policy (unmeasured) |
-| Sonnet 4.6 | 30 min | Local policy (unmeasured) |
-| Haiku 4.5 | 15 min | Local policy (unmeasured) |
+| Model | Work limit | Basis | As of |
+|-------|------------|-------|-------|
+| Fable 5.2 | 90 min | Local policy (unmeasured) | 2026-12-23 |
+| Fable 5.1 | 90 min | Local policy (unmeasured) | 2026-09-28 |
+| Opus 5.6 | 90 min | Local policy (unmeasured) | 2026-12-23 |
+| Opus 5.5 | 90 min | Local policy (unmeasured) | 2026-09-28 |
+| GPT-6.3 Astra | 90 min | Local policy (unmeasured) | 2026-12-23 |
+| GPT-6.2 Astra | 90 min | Local policy (unmeasured) | 2026-11-18 |
+| GPT-6 Astra | 90 min | Local policy (unmeasured) | 2026-09-28 |
+| GPT-6.2 Sol | 60 min | Local policy (unmeasured) | 2026-11-18 |
+| GPT-6.1 Sol | 60 min | Local policy (unmeasured) | 2026-10-21 |
+| GPT-6 Sol | 60 min | Local policy (unmeasured) | 2026-09-28 |
+| Sonnet 5.6 | 30 min | Local policy (unmeasured) | 2026-12-23 |
+| Sonnet 5.5 | 30 min | Local policy (unmeasured) | 2026-09-28 |
+| GPT-6.1 Terra | 30 min | Local policy (unmeasured) | 2026-10-31 |
+| GPT-6 Luna | 15 min | Local policy (unmeasured) | 2026-09-28 |
+| Haiku 5.5 | 15 min | Local policy (unmeasured) | 2026-12-23 |
+| Haiku 4.5 | 15 min | Local policy (unmeasured) | 2026-08-23 |
 
-Every row records `basis`, `source`, `source_version`, and `as_of` in `metr_thresholds.yaml`; the defaults above come from the agent-estimate v0.7.5 local-policy registry as of 2026-08-23. `opus_4_x` is a forward-compatible alias that resolves to the current Opus policy. Legacy keys (`opus_4_6`, GPT-5/5.2/5.3, Gemini 3 Pro, Sonnet) stay supported. The bundled thinking-level baseline is Claude Code high and Codex extra-high — shift with `--spec-clarity` and `--warm-context` for other setups.
+Every row records `basis`, `source`, `source_version`, and `as_of` in `metr_thresholds.yaml`. In registry `v0.10-policy-4`, `codex`, `codex_latest`, and `frontier` for a Codex agent select GPT-6.3 Astra at 90 minutes. `claude`, `claude_opus`, and `frontier` for a Claude agent select Opus 5.6 at 90 minutes. The `production` alias selects GPT-6.2 Sol at 60 minutes. The `fable`, `sonnet`, and `haiku` aliases select Fable 5.2, Sonnet 5.6, and Haiku 5.5, respectively. A typed request can select a row directly by vendor model ID, such as `claude-opus-5-6`, `gpt-6.3-astra`, or `gpt-6.2-sol`. Earlier keys (`opus_4_x`, `opus_4_7`, `opus_4_6`, `opus`, `sonnet_4_6`, GPT-5 through GPT-5.5) stay supported. The bundled thinking-level baseline is Claude Code high and Codex extra-high — shift with `--spec-clarity` and `--warm-context` for other setups.
 
 ## Examples
 
@@ -182,7 +207,7 @@ Real estimates from production use — including the misses.
 
 **An honest over-estimate.** We pre-registered a UI mockup build at ~95 minutes with no prior app-dev data. Two agents did it in parallel in 12 and 25 minutes — a 4–8x over-estimate. agent-estimate now ships an `app_dev` prior shaped by that result. The miss stays in the README because calibration means showing where you were wrong.
 
-**Three tasks, three agents, in parallel** — what the tool prints, including the reliability-policy flags. Input is the three-task `tasks.txt` from [`examples/multi-agent.md`](./examples/multi-agent.md); the output below is captured from a real run, trimmed to the timeline and warnings (the full report — per-task PERT table, wave plan, assumptions, and agent loads — is in that example):
+**Three tasks, two agents, in parallel** — what the tool prints, including the reliability-policy flags. Input is the three-task `tasks.txt` from [`examples/multi-agent.md`](./examples/multi-agent.md); the output below is captured from a real run, trimmed to the timeline and warnings (the full report — per-task PERT table, wave plan, assumptions, and agent loads — is in that example):
 
 ```text
 $ agent-estimate estimate --file tasks.txt
@@ -200,11 +225,10 @@ $ agent-estimate estimate --file tasks.txt
 
 ## Reliability Horizon Warnings
 
-- **Add known_debt.md as standard protocol memory file**: Work estimate (60.4m) exceeds gpt_5_4 local reliability policy (unmeasured) (60m). Consider splitting the task.
-- **Write quickstart guide with protocol comparison table**: Work estimate (60.4m) exceeds gemini_3_1_pro local reliability policy (unmeasured) (45m). Consider splitting the task.
+- **Add known_debt.md as standard protocol memory file**: Work estimate (60.4m) exceeds gpt_6_2_sol local reliability policy (unmeasured) (60m). Consider splitting the task.
 ```
 
-~75 minutes wall-clock versus the work-only human equivalent, at an estimated $3.51 fleet cost — plus policy flags when assigned work exceeds a model's configured limit, so you split it or add a checkpoint before dispatching. Human review is modeled separately. The same three tasks were later run by real agents; the retro is in the example file. More in [`examples/`](./examples/) — coding S/M, research, documentation, multi-agent.
+~75 minutes wall-clock versus the work-only human equivalent, at an estimated $3.87 fleet cost — plus policy flags when assigned work exceeds a model's configured limit, so you split it or add a checkpoint before dispatching. Human review is modeled separately. The same three tasks were later run by real agents; the retro is in the example file. More in [`examples/`](./examples/) — coding S/M, research, documentation, multi-agent.
 
 ## Integrations
 
@@ -223,6 +247,17 @@ $ agent-estimate estimate --file tasks.txt
 /estimate calibrate
 ```
 
+You can also ask in plain words, such as "how long would an agent take to add OAuth login?", and Claude can pick up the skill itself. The plugin runs the `agent-estimate` CLI, so [install that](#manual) first.
+
+### Codex skill
+
+Copy the skill into the repository you want estimates in:
+
+```bash
+mkdir -p .codex/skills/estimate
+cp <agent-estimate checkout>/integrations/codex/SKILL.md .codex/skills/estimate/SKILL.md
+```
+
 ### GitHub Action
 
 Available on the [GitHub Marketplace](https://github.com/marketplace/actions/agent-estimate):
@@ -234,6 +269,8 @@ Available on the [GitHub Marketplace](https://github.com/marketplace/actions/age
 ```
 
 The report goes wherever `output-mode` points: the job summary (`summary`, the default), a PR comment (`pr-comment`), an issue comment (`issue-comment`), or a step output for downstream steps (`step-output`) — combinable with `+` (e.g. `summary+pr-comment`).
+
+The Action fetches issues with the `gh` CLI. GitHub-hosted runners include it; install it on self-hosted runners.
 
 The Action accepts GitHub issue input; it has no `spec` or token-prior input.
 The [forecast contract](#v08-forecast-contract) describes the CLI's
@@ -400,18 +437,20 @@ the five-minute-turn estimate as `heuristic_cost`; consumers of the removed
 
 ### Skill layout
 
-Skills follow the [oacp-skills](https://github.com/kiloloop/oacp-skills) convention:
-
 ```
 skills/estimate/
+  SKILL.md              # Claude Code skill, loaded by the plugin
   skill.yaml            # machine-readable metadata
-  README.md             # human-readable docs
   shared/INTENT.md      # shared intent across runtimes
-  claude/SKILL.md       # Claude Code skill definition
-  codex/SKILL.md        # Codex skill definition
+integrations/codex/
+  SKILL.md              # Codex skill
+integrations/claude-plugin/
+  README.md             # README for the plugin directory listing
 ```
 
-Both runtime slices cover the same CLI (`estimate`, `validate`, `calibrate`), phrased for their respective ecosystems.
+Both skills cover the same CLI (`estimate`, `validate`, `calibrate`), phrased for their respective ecosystems.
+
+The `claude-plugin` branch holds only the Claude Code plugin. `scripts/build_plugin_branch.py` rebuilds it for each release.
 
 ## Configuration
 
